@@ -2,6 +2,7 @@
 
 namespace Cosmii02\ModpackManager\Services;
 
+use App\Enums\ContainerStatus;
 use App\Enums\EggFormat;
 use App\Models\Backup;
 use App\Models\Egg;
@@ -12,6 +13,7 @@ use App\Services\Backups\DeleteBackupService;
 use App\Services\Backups\InitiateBackupService;
 use App\Services\Eggs\EggChangerService;
 use App\Services\Eggs\Sharing\EggImporterService;
+use App\Repositories\Daemon\DaemonServerRepository;
 use App\Services\Servers\ReinstallServerService;
 use Cosmii02\ModpackManager\Exceptions\InstallCancelledException;
 use Cosmii02\ModpackManager\Models\ModpackInstall;
@@ -23,6 +25,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Sleep;
 use RuntimeException;
 use Throwable;
 
@@ -91,26 +94,40 @@ class ModpackInstallService
         $this->preexistingMods = [];
         $this->stagedKeepEntries = [];
         $this->sourceProvider = null;
+        $this->filesTouched = false;
+        $this->backupName = null;
 
         try {
             $this->ensureInstallNotDismissed($record);
-            $this->stepDeleteSelectedBackups($record, $options);
-            $this->ensureInstallNotDismissed($record);
-            $this->stepSaveConfig($record);
-            $this->ensureInstallNotDismissed($record);
-            $this->stepCreateBackup($record, $options);
-            $this->ensureInstallNotDismissed($record);
-            $this->stepDeleteWorlds($record, $options);
-            $this->ensureInstallNotDismissed($record);
-            $this->stepDeleteFiles($record, $options);
+
+            // Pre-flight: everything that can be checked without touching the server
+            // (source enabled, pack metadata, download hosts, target paths) is checked
+            // first, so a refusal leaves the server exactly as it was.
+            $plan = $this->resolvePlan($record, $spec);
+            $this->preflightPlan($record, $plan);
             $this->ensureInstallNotDismissed($record);
 
-            $plan = $this->resolvePlan($record, $spec);
-            $this->ensureInstallNotDismissed($record);
+            // Files are only deleted or replaced while the server is stopped.
+            $this->stepStopServer($record);
+
+            $this->checkpoint($record);
+            $this->stepDeleteSelectedBackups($record, $options);
+            $this->checkpoint($record);
+            $this->stepSaveConfig($record);
+            $this->checkpoint($record);
+            $this->stepCreateBackup($record, $options);
+            $this->checkpoint($record);
+
+            // From here on the server's files change.
+            $this->filesTouched = true;
+            $this->stepDeleteWorlds($record, $options);
+            $this->checkpoint($record);
+            $this->stepDeleteFiles($record, $options);
+            $this->checkpoint($record);
 
             if (!empty($plan['archiveUrl'])) {
                 $this->stepDownload($record, $plan['archiveUrl']);
-                $this->ensureInstallNotDismissed($record);
+                $this->checkpoint($record);
                 $this->stepExtract($record);
                 $plan = $this->rerouteFtbInstallerPack($record, $plan);
             } else {
@@ -118,13 +135,13 @@ class ModpackInstallService
                 $this->skipArchiveSteps($record);
             }
 
-            $this->ensureInstallNotDismissed($record);
+            $this->checkpoint($record);
             $this->stepAssembleAndMerge($record, $plan, $spec);
-            $this->ensureInstallNotDismissed($record);
+            $this->checkpoint($record);
             $this->stepRestoreConfig($record, $options);
-            $this->ensureInstallNotDismissed($record);
+            $this->checkpoint($record);
             $this->stepFinalize($record);
-            $this->ensureInstallNotDismissed($record);
+            $this->checkpoint($record);
             $this->stepConfigureLoader($record, $plan);
             $this->ensureInstallNotDismissed($record);
             $this->syncServerIcon($record);
@@ -136,9 +153,10 @@ class ModpackInstallService
             $this->restoreStagedKeepEntriesBestEffort($record);
             $record->update([
                 'status' => 'failed',
-                'error_message' => $e->getMessage(),
+                'error_message' => $e->getMessage() . ' ' . $this->stateAfterFailure(),
             ]);
-            $record->appendLog('Installation cancelled. Queue worker released.');
+            $record->appendLog('Installation cancelled. ' . $this->stateAfterFailure());
+            $record->appendLog('Queue worker released.');
             Log::info('[ModpackManager] Installation cancelled', [
                 'record' => $record->id,
                 'reason' => $e->getMessage(),
@@ -152,10 +170,170 @@ class ModpackInstallService
                 'trace'  => $e->getTraceAsString(),
             ]);
 
-            $record->update(['status' => 'failed', 'error_message' => $e->getMessage()]);
+            $record->update(['status' => 'failed', 'error_message' => $e->getMessage() . ' ' . $this->stateAfterFailure()]);
             $record->appendLog('FATAL: ' . $e->getMessage());
+            $record->appendLog($this->stateAfterFailure());
 
             throw $e;
+        }
+    }
+
+    // ─── Server power ─────────────────────────────────────────────────────────
+
+    /** How long a graceful stop may take before the install gives up. */
+    private const STOP_TIMEOUT_SECONDS = 180;
+
+    /** Seconds between power-state polls while waiting for a stop. */
+    private const STOP_POLL_SECONDS = 2;
+
+    /** True once the install has started deleting or replacing server files. */
+    private bool $filesTouched = false;
+
+    /** Name of the backup taken for this install, when one was made. */
+    private ?string $backupName = null;
+
+    /** Tell the user plainly what state a failed or cancelled install left the server in. */
+    private function stateAfterFailure(): string
+    {
+        if (!$this->filesTouched) {
+            return 'Nothing on the server was changed.';
+        }
+
+        $restore = $this->backupName !== null
+            ? "restore the backup \"{$this->backupName}\" from the Backups page"
+            : 'run the install again (no backup was made for this install)';
+
+        return 'The server is only partly installed: some of its files may already have been deleted or replaced. '
+            . "Do not start it as it is; {$restore}.";
+    }
+
+    private function daemonServer(ModpackInstall $record): DaemonServerRepository
+    {
+        return app(DaemonServerRepository::class)->setServer($record->server);
+    }
+
+    private static function isStopped(?ContainerStatus $state): bool
+    {
+        return in_array($state, [
+            ContainerStatus::Offline,
+            ContainerStatus::Exited,
+            ContainerStatus::Dead,
+            ContainerStatus::Created,
+        ], true);
+    }
+
+    private function stepStopServer(ModpackInstall $record): void
+    {
+        $record->markStepRunning('stop_server');
+
+        try {
+            $this->ensureServerStopped($record, true);
+        } catch (Throwable $e) {
+            $record->markStepFailed('stop_server');
+            throw $e;
+        }
+
+        $record->update(['progress' => 4]);
+        $record->markStepDone('stop_server');
+    }
+
+    /** Between steps: honour cancellation and make sure nobody started the server meanwhile. */
+    private function checkpoint(ModpackInstall $record): void
+    {
+        $this->ensureInstallNotDismissed($record);
+        $this->ensureServerStopped($record);
+    }
+
+    /**
+     * Make sure the server is stopped, asking Wings for a graceful stop and waiting
+     * for it when it is not. Never kills the server (that can corrupt the world):
+     * when it will not stop in time, the install is refused.
+     */
+    private function ensureServerStopped(ModpackInstall $record, bool $initial = false): void
+    {
+        $daemon = $this->daemonServer($record);
+        $state = $daemon->getState(5);
+
+        if (self::isStopped($state)) {
+            if ($initial) {
+                $record->appendLog('The server is stopped.');
+            }
+            return;
+        }
+
+        if ($state === null || $state === ContainerStatus::Missing) {
+            throw new RuntimeException(
+                'Could not confirm the server is stopped because Wings did not report its power state. The install was halted.'
+            );
+        }
+
+        $record->appendLog($initial
+            ? 'Stopping the server before any files are changed…'
+            : 'WARNING: the server was started while the install was running; stopping it again…');
+
+        $maxPolls = intdiv(self::STOP_TIMEOUT_SECONDS, self::STOP_POLL_SECONDS);
+        $resendEvery = intdiv(30, self::STOP_POLL_SECONDS);
+        $lastStopPoll = null;
+
+        for ($poll = 0; ; $poll++) {
+            if ($poll >= $maxPolls) {
+                throw new RuntimeException(
+                    'The server did not stop within ' . intdiv(self::STOP_TIMEOUT_SECONDS, 60)
+                    . ' minutes, so the install was halted. Stop the server from the console and try again.'
+                );
+            }
+
+            // Ask again if it was (re)started meanwhile; Wings ignores a stop for a server already stopping.
+            if ($state !== ContainerStatus::Stopping && ($lastStopPoll === null || $poll - $lastStopPoll >= $resendEvery)) {
+                try {
+                    $daemon->power('stop');
+                } catch (Throwable $e) {
+                    throw new RuntimeException('Could not stop the server (' . $e->getMessage() . '). The install was halted.', 0, $e);
+                }
+                $lastStopPoll = $poll;
+            }
+
+            Sleep::for(self::STOP_POLL_SECONDS)->seconds();
+            $this->ensureInstallNotDismissed($record);
+
+            $state = $daemon->getState(5);
+            if (self::isStopped($state)) {
+                $record->appendLog('  The server is stopped.');
+                return;
+            }
+            if ($state === null || $state === ContainerStatus::Missing) {
+                throw new RuntimeException(
+                    'Wings stopped reporting the server\'s power state while it was stopping. The install was halted.'
+                );
+            }
+        }
+    }
+
+    /**
+     * Check what is known about the pack before the server is touched: every URL
+     * the server will download must be on the source's download allowlist and
+     * every target path must stay inside the server root.
+     */
+    private function preflightPlan(ModpackInstall $record, array $plan): void
+    {
+        $provider = $this->sourceProvider($record);
+
+        if (!empty($plan['archiveUrl'])) {
+            OutboundGuard::assertDownloadUrl((string) $plan['archiveUrl'], $provider);
+        }
+
+        if (!empty($plan['configsUrl'])) {
+            OutboundGuard::assertDownloadUrl((string) $plan['configsUrl'], $provider);
+        }
+
+        $defaultDir = ($plan['mode'] ?? null) === 'atlauncher' ? 'mods' : '';
+        foreach ($plan['files'] ?? [] as $file) {
+            if (!empty($file['url'])) {
+                OutboundGuard::assertDownloadUrl((string) $file['url'], $provider);
+            }
+            if (isset($file['name'])) {
+                $this->assertSafeRelativePath(trim((string) ($file['dir'] ?? $defaultDir), '/') . '/' . $file['name']);
+            }
         }
     }
 
@@ -702,6 +880,7 @@ class ModpackInstallService
 
             $size = $backup->bytes ? $this->humanBytes((int) $backup->bytes) : 'unknown size';
             $record->appendLog("  Backup completed successfully ({$size}). It's in the Backups tab.");
+            $this->backupName = $name;
         } catch (\App\Exceptions\Service\Backup\TooManyBackupsException) {
             $record->markStepFailed('create_backup');
             throw new RuntimeException(

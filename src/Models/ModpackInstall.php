@@ -103,6 +103,7 @@ class ModpackInstall extends Model
     // ─── Step definitions ─────────────────────────────────────────────────────
 
     public const STEPS = [
+        'stop_server'       => 'Stop Server',
         'save_config'       => 'Save Server Settings',
         'create_backup'     => 'Create Backup',
         'delete_files'      => 'Delete Old Files',
