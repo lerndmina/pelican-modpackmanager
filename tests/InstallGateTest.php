@@ -15,7 +15,7 @@ require_once __DIR__ . '/Helpers.php';
 
 uses(ModpackManagerTestCase::class);
 
-const INSTALLER = [SubuserPermission::SettingsReinstall, SubuserPermission::FileRead, SubuserPermission::FileCreate];
+const INSTALLER = [SubuserPermission::SettingsReinstall, SubuserPermission::FileRead, SubuserPermission::FileCreate, SubuserPermission::FileUpdate, SubuserPermission::FileDelete];
 
 function addAttempt(int $serverId, string $ago): void
 {

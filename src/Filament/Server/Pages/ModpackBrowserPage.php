@@ -781,8 +781,23 @@ class ModpackBrowserPage extends Page
             'deleteWorld' => $this->deleteWorld,
             'deleteBackups' => $this->deleteBackups,
             'backupCount' => count($this->selectedBackupIds),
+            'backupNames' => $this->deleteBackups ? $this->selectedBackupNames() : [],
+            'worldsToDelete' => $this->deleteWorld ? array_values($this->detectedWorlds) : [],
+            'preservedFiles' => $this->deleteExisting ? array_values(config('modpack-manager.preserved_files', [])) : [],
+            'stopsServer' => true,
             'eggSwitchingDisabled' => EggSwitching::disabled(),
         ];
+    }
+
+    /** Names of the backups ticked for deletion, as the confirmation lists them. */
+    private function selectedBackupNames(): array
+    {
+        $ids = array_map('intval', $this->selectedBackupIds);
+
+        return array_values(array_map(
+            fn (array $backup) => (string) $backup['name'],
+            array_filter($this->availableBackups, fn (array $backup) => in_array((int) $backup['id'], $ids, true))
+        ));
     }
 
     /**
@@ -950,6 +965,18 @@ class ModpackBrowserPage extends Page
         if (!in_array($provider, $this->availableProviders(), true)) {
             Notification::make()->title('This source is not available on this panel.')->danger()->send();
             return;
+        }
+
+        // A modpack install writes and replaces files; wiping files or the world
+        // deletes them. Subusers need the matching file permissions as well.
+        abort_unless(
+            user()?->can(SubuserPermission::FileCreate, $server)
+                && user()?->can(SubuserPermission::FileUpdate, $server),
+            403
+        );
+
+        if ($this->deleteExisting || $this->deleteWorld) {
+            abort_unless(user()?->can(SubuserPermission::FileDelete, $server), 403);
         }
 
         if ($this->createBackup) {

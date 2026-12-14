@@ -224,6 +224,14 @@ class ModBrowserPage extends Page
         abort_unless($this->userCanManage(), 403);
     }
 
+    /** File changes also need the matching core file permission (subusers). */
+    private function authorizeFiles(SubuserPermission ...$permissions): void
+    {
+        foreach ($permissions as $permission) {
+            abort_unless((bool) user()?->can($permission, $this->getServer()), 403);
+        }
+    }
+
     /** Files must not change under a running modpack install; tell the user and refuse. */
     private function blockedByModpackInstall(): bool
     {
@@ -905,6 +913,7 @@ class ModBrowserPage extends Page
     public function installItem(): void
     {
         $this->authorizeManage();
+        $this->authorizeFiles(SubuserPermission::FileCreate, SubuserPermission::FileUpdate);
 
         if ($this->blockedByModpackInstall()) {
             return;
@@ -990,6 +999,7 @@ class ModBrowserPage extends Page
     public function removeInstalledFile(string $name): void
     {
         $this->authorizeManage();
+        $this->authorizeFiles(SubuserPermission::FileDelete);
 
         if ($this->blockedByModpackInstall()) {
             return;
@@ -1027,6 +1037,7 @@ class ModBrowserPage extends Page
     public function toggleInstalledFile(string $name): void
     {
         $this->authorizeManage();
+        $this->authorizeFiles(SubuserPermission::FileUpdate);
 
         if ($this->blockedByModpackInstall()) {
             return;

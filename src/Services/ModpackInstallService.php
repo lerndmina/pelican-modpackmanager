@@ -96,6 +96,8 @@ class ModpackInstallService
         $this->sourceProvider = null;
         $this->filesTouched = false;
         $this->backupName = null;
+        $this->protectedWorlds = [];
+        $this->skippedWorldPaths = [];
 
         try {
             $this->ensureInstallNotDismissed($record);
@@ -121,6 +123,10 @@ class ModpackInstallService
             // From here on the server's files change.
             $this->filesTouched = true;
             $this->stepDeleteWorlds($record, $options);
+            $this->protectedWorlds = $this->detectWorldFolders();
+            if ($this->protectedWorlds) {
+                $record->appendLog('Keeping world folder(s): ' . implode(', ', array_keys($this->protectedWorlds)) . '. Pack files will not be written into them.');
+            }
             $this->checkpoint($record);
             $this->stepDeleteFiles($record, $options);
             $this->checkpoint($record);
@@ -145,6 +151,15 @@ class ModpackInstallService
             $this->stepConfigureLoader($record, $plan);
             $this->ensureInstallNotDismissed($record);
             $this->syncServerIcon($record);
+
+            if ($this->skippedWorldPaths) {
+                $record->appendLog(
+                    'NOTE: the pack ships files inside a world folder that was kept, so they were not installed: '
+                    . implode(', ', array_slice(array_unique($this->skippedWorldPaths), 0, 20))
+                    . (count(array_unique($this->skippedWorldPaths)) > 20 ? ', …' : '')
+                    . '. Choose "Delete world" to use the pack\'s own world.'
+                );
+            }
 
             $record->update(['status' => 'installed', 'progress' => 100, 'error_message' => null]);
             $record->appendLog('Installation completed successfully.');
@@ -192,6 +207,17 @@ class ModpackInstallService
     /** Name of the backup taken for this install, when one was made. */
     private ?string $backupName = null;
 
+    /**
+     * World folders (root directories holding a level.dat) that exist after the
+     * optional Delete world step. Pack files are never written into them.
+     *
+     * @var array<string, true>
+     */
+    private array $protectedWorlds = [];
+
+    /** Pack paths that were skipped because they would have landed in a kept world. */
+    private array $skippedWorldPaths = [];
+
     /** Tell the user plainly what state a failed or cancelled install left the server in. */
     private function stateAfterFailure(): string
     {
@@ -205,6 +231,52 @@ class ModpackInstallService
 
         return 'The server is only partly installed: some of its files may already have been deleted or replaced. '
             . "Do not start it as it is; {$restore}.";
+    }
+
+    /** Root folders that hold a world (a level.dat), keyed by name. */
+    private function detectWorldFolders(): array
+    {
+        $worlds = [];
+        try {
+            $entries = $this->fileRepo->getDirectory('/');
+        } catch (Throwable) {
+            return [];
+        }
+
+        foreach ($entries as $entry) {
+            $name = (string) ($entry['name'] ?? '');
+            if ($name === '' || $name === '.' || $name === '..' || !(bool) ($entry['directory'] ?? false)) {
+                continue;
+            }
+            if ($this->remotePathExists('/' . $name . '/level.dat')) {
+                $worlds[$name] = true;
+            }
+        }
+
+        return $worlds;
+    }
+
+    /** True when a server-relative path points into a kept world folder. */
+    private function isInProtectedWorld(string $path): bool
+    {
+        $first = explode('/', trim(str_replace('\\', '/', $path), '/'))[0] ?? '';
+
+        return $first !== '' && isset($this->protectedWorlds[$first]);
+    }
+
+    /** Drop downloads that would land in a kept world folder, remembering what was skipped. */
+    private function withoutProtectedWorldPaths(array $downloads): array
+    {
+        return array_values(array_filter($downloads, function (array $download): bool {
+            $path = trim((string) ($download['dir'] ?? ''), '/') . '/' . ($download['name'] ?? '');
+            if ($this->isInProtectedWorld($path)) {
+                $this->skippedWorldPaths[] = ltrim($path, '/');
+
+                return false;
+            }
+
+            return true;
+        }));
     }
 
     private function daemonServer(ModpackInstall $record): DaemonServerRepository
@@ -1365,7 +1437,7 @@ class ModpackInstallService
             $record->appendLog("  Archive wraps the server in \"{$wrapper}/\" — moving its contents into the server root.");
         }
 
-        $moved = $this->moveExtractedIntoRoot($contentRoot, '/');
+        $moved = $this->moveExtractedIntoRoot($contentRoot, '/', $this->protectedWorldSkips($contentRoot));
         $this->removeExtractStaging();
         $record->appendLog("  Placed {$moved} top-level entr" . ($moved === 1 ? 'y' : 'ies') . ' in the server root.');
 
@@ -1422,6 +1494,28 @@ class ModpackInstallService
      * @param  string[]  $skip  names left out at this level (they stay in the source)
      * @return int top-level entries placed
      */
+    /** Names in an extracted folder that match a kept world folder (so they are left behind). */
+    private function protectedWorldSkips(string $sourceDir): array
+    {
+        if (!$this->protectedWorlds) {
+            return [];
+        }
+
+        $skip = [];
+        try {
+            foreach ($this->fileRepo->getDirectory($sourceDir) as $entry) {
+                $name = (string) ($entry['name'] ?? '');
+                if ($name !== '' && isset($this->protectedWorlds[$name])) {
+                    $skip[] = $name;
+                    $this->skippedWorldPaths[] = $name . '/';
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        return $skip;
+    }
+
     private function moveExtractedIntoRoot(string $sourceDir, string $targetDir, array $skip = []): int
     {
         $existing = [];
@@ -3440,7 +3534,12 @@ SCRIPT;
             ];
         }
 
+        $downloads = $this->withoutProtectedWorldPaths($downloads);
         foreach ($emptyFiles as $path) {
+            if ($this->isInProtectedWorld($path)) {
+                $this->skippedWorldPaths[] = ltrim($path, '/');
+                continue;
+            }
             $this->fileRepo->putContent($path, '');
         }
 
@@ -3564,7 +3663,10 @@ SCRIPT;
     private function mergeOverrides(ModpackInstall $record): void
     {
         try {
-            $moved = $this->moveExtractedIntoRoot('/overrides', '/', config('modpack-manager.preserved_files', []));
+            $moved = $this->moveExtractedIntoRoot('/overrides', '/', [
+                ...config('modpack-manager.preserved_files', []),
+                ...$this->protectedWorldSkips('/overrides'),
+            ]);
             $this->fileRepo->deleteFiles('/', ['overrides']);
 
             if ($moved > 0) {
@@ -3611,6 +3713,9 @@ SCRIPT;
             OutboundGuard::assertDownloadUrl((string) ($download['url'] ?? ''), $this->sourceProvider($record));
             $this->assertSafeRelativePath(trim((string) ($download['dir'] ?? ''), '/') . '/' . ($download['name'] ?? ''));
         }
+
+        // Never write pack files into a world the user chose to keep.
+        $downloads = $this->withoutProtectedWorldPaths($downloads);
 
         // Wings cannot pull an empty file (its completion check needs a non-zero size),
         // so files the source lists as zero bytes are written directly.

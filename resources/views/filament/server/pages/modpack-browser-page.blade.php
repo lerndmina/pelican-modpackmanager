@@ -1545,8 +1545,38 @@
                         </div>
                     @endif
                 </div>
+                <div class="mpm-confirm__item" style="grid-column:1 / -1;margin-top:10px;" data-mpm-confirm-effects>
+                    <span class="mpm-confirm__k">What this install does</span>
+                    <ul style="margin:6px 0 0 1.1em;padding:0;list-style:disc;font-size:.8rem;line-height:1.45;">
+                        @if(!empty($review['stopsServer']))
+                            <li>Stops the server first and keeps it stopped while files change. Start it again yourself when the install has finished.</li>
+                        @endif
+                        @if(!empty($review['deleteWorld']))
+                            @if(!empty($review['worldsToDelete']))
+                                <li><strong>Permanently deletes the world:</strong> @foreach($review['worldsToDelete'] as $world)/{{ $world }}/@if(!$loop->last), @endif @endforeach</li>
+                            @else
+                                <li>Delete world is ticked, but no active world folder was found, so no world is deleted.</li>
+                            @endif
+                        @else
+                            <li>Keeps your world: no world folder is deleted, and pack files are never written into an existing world.</li>
+                        @endif
+                        @if(!empty($review['wipeFiles']))
+                            <li><strong>Deletes every other file and folder in the server root</strong> except world folders, {{ implode(', ', $review['preservedFiles'] ?? []) }}@if(!empty($review['keepFiles'])), and the {{ count($review['keepFiles']) }} item(s) you chose to keep @endif.</li>
+                        @else
+                            <li>Deletes no files, but files the pack ships replace existing files with the same name.</li>
+                        @endif
+                        @if(!empty($review['deleteBackups']))
+                            <li><strong>Permanently deletes {{ $review['backupCount'] ?? 0 }} backup(s):</strong> {{ implode(', ', $review['backupNames'] ?? []) }}</li>
+                        @endif
+                        @if(!empty($review['backup']))
+                            <li>Creates a backup before anything is deleted or replaced.</li>
+                        @else
+                            <li>Makes no backup. If the install fails part-way, the old files cannot be restored.</li>
+                        @endif
+                    </ul>
+                </div>
                 @if(!empty($review['wipeFiles']) || !empty($review['deleteWorld']) || !empty($review['deleteBackups']))
-                    <div class="mpm-confirm__warn">This install includes destructive cleanup options. Check the summary above before continuing.</div>
+                    <div class="mpm-confirm__warn">This install deletes data, as listed above. Check it before continuing.</div>
                 @endif
             </div>
             <div class="mpm-confirm__foot">
