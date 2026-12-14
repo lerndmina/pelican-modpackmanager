@@ -16,6 +16,7 @@ use App\Services\Servers\ReinstallServerService;
 use Cosmii02\ModpackManager\Exceptions\InstallCancelledException;
 use Cosmii02\ModpackManager\Models\ModpackInstall;
 use Cosmii02\ModpackManager\Repositories\RetryingDaemonFileRepository;
+use Cosmii02\ModpackManager\Support\EggSwitching;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -811,7 +812,7 @@ class ModpackInstallService
 
     private function isEggSwitchingDisabled(): bool
     {
-        return (bool) config('modpack-manager.disable_egg_switching', false);
+        return EggSwitching::disabled();
     }
 
     private function keepStagingDir(ModpackInstall $record): string
@@ -1841,6 +1842,8 @@ class ModpackInstallService
      */
     private function configureSelfContainedPack(ModpackInstall $record, array $plan = []): bool
     {
+        EggSwitching::assertAllowed('switch the egg for a self-contained server pack');
+
         $root = [];
         try {
             foreach ($this->fileRepo->getDirectory('/') as $e) {
@@ -1978,6 +1981,8 @@ class ModpackInstallService
 
     private function configureLoaderEggAndReinstall(ModpackInstall $record, array $plan): void
     {
+        EggSwitching::assertAllowed('switch the egg and reinstall the server');
+
         ['loader' => $loader, 'mc' => $mc, 'version' => $ver] = $this->detectLoader($record, $plan);
 
         if (!$loader) {
@@ -2081,6 +2086,8 @@ class ModpackInstallService
 
     private function switchToLoaderEgg(ModpackInstall $record, Server $server, string $loader, ?string $mc, ?string $ver): ?Egg
     {
+        EggSwitching::assertAllowed('switch the server egg');
+
 
         // Prefer the canonical Pelican egg from pelican-eggs/minecraft. If it is not
         // installed yet, fetch the current upstream export directly from GitHub and import it.
@@ -2157,6 +2164,8 @@ class ModpackInstallService
      */
     private function applyLoaderVariables(ModpackInstall $record, Server $server, Egg $egg, string $loader, ?string $mc, ?string $ver): void
     {
+        EggSwitching::assertAllowed('change server egg variables');
+
         $applied = [];
 
         // Write $val into the FIRST candidate (by the candidates' own priority order) that
@@ -2277,6 +2286,8 @@ class ModpackInstallService
      */
     private function latestNeoForgeForMc(?string $mc): ?string
     {
+        EggSwitching::assertAllowed('look up NeoForge versions for an egg switch');
+
         $mc = trim((string) $mc);
         if ($mc === '' || $mc === 'latest' || $mc === '1.20.1') {
             return null;
@@ -2439,6 +2450,8 @@ class ModpackInstallService
      */
     private function applyServerPackCreatorTweaks(ModpackInstall $record, string $loader): void
     {
+        EggSwitching::assertAllowed('rewrite the pack launcher for an egg switch');
+
         try {
             $txt = (string) $this->fileRepo->getContent('/variables.txt', 1024 * 1024);
             $txt = preg_replace('/^\s*WAIT_FOR_USER_INPUT\s*=.*$/m', 'WAIT_FOR_USER_INPUT=false', $txt);
@@ -2503,6 +2516,8 @@ class ModpackInstallService
 
     private function configurePostReinstallLauncher(ModpackInstall $record, Server $server, string $loader): void
     {
+        EggSwitching::assertAllowed('change the server startup command');
+
         foreach (['startserver.sh', 'run.sh'] as $launcher) {
             if (!$this->remotePathExists('/' . $launcher)) {
                 continue;
@@ -2883,6 +2898,8 @@ class ModpackInstallService
      */
     private function prepareOfficialQuiltEgg(ModpackInstall $record, Egg $egg): bool
     {
+        EggSwitching::assertAllowed('edit the Quilt egg');
+
         if (strtolower(trim((string) $egg->name)) !== 'quilt') {
             return false;
         }
@@ -2983,6 +3000,8 @@ SCRIPT;
 
     private function findOfficialPelicanEgg(string $loader): ?Egg
     {
+        EggSwitching::assertAllowed('look up loader eggs');
+
         $source = $this->officialPelicanEggSource($loader);
         if (!$source) {
             return null;
@@ -3004,6 +3023,8 @@ SCRIPT;
 
     private function importOfficialPelicanEgg(ModpackInstall $record, string $loader): ?Egg
     {
+        EggSwitching::assertAllowed('import an egg from GitHub');
+
         $source = $this->officialPelicanEggSource($loader);
         if (!$source) {
             return null;

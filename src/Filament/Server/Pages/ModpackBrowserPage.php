@@ -13,6 +13,7 @@ use Cosmii02\ModpackManager\Services\CurseForgeService;
 use Cosmii02\ModpackManager\Services\FtbService;
 use Cosmii02\ModpackManager\Services\ModrinthService;
 use Cosmii02\ModpackManager\Services\UpdateCheckService;
+use Cosmii02\ModpackManager\Support\EggSwitching;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -768,7 +769,7 @@ class ModpackBrowserPage extends Page
             'deleteWorld' => $this->deleteWorld,
             'deleteBackups' => $this->deleteBackups,
             'backupCount' => count($this->selectedBackupIds),
-            'eggSwitchingDisabled' => (bool) config('modpack-manager.disable_egg_switching', false),
+            'eggSwitchingDisabled' => EggSwitching::disabled(),
         ];
     }
 

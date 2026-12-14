@@ -4,6 +4,7 @@ namespace Cosmii02\ModpackManager;
 
 use App\Contracts\Plugins\HasPluginSettings;
 use App\Traits\EnvironmentWriterTrait;
+use Cosmii02\ModpackManager\Support\EggSwitching;
 use Filament\Contracts\Plugin;
 use Filament\Forms\Components\TagsInput;
 use Filament\Forms\Components\TextInput;
@@ -55,7 +56,7 @@ class ModpackManagerPlugin implements Plugin, HasPluginSettings
             'curseforge_api_key' => config('modpack-manager.curseforge_api_key'),
             'modrinth_token'     => config('modpack-manager.modrinth_token'),
             'required_egg_tags'  => config('modpack-manager.required_egg_tags'),
-            'disable_egg_switching' => (bool) config('modpack-manager.disable_egg_switching'),
+            'disable_egg_switching' => EggSwitching::disabled(),
             'store_metadata'     => (bool) config('modpack-manager.store_metadata'),
             'navigation_sort'    => (int) config('modpack-manager.navigation_sort'),
             'remote_download_concurrency' => (int) config('modpack-manager.remote_download_concurrency'),
@@ -104,8 +105,8 @@ class ModpackManagerPlugin implements Plugin, HasPluginSettings
                 ->schema([
                     Toggle::make('disable_egg_switching')
                         ->label('No egg switching')
-                        ->helperText('When enabled, installs and reinstalls leave the server\'s egg, variables, startup command, and Docker image untouched and skip egg reinstalls. Off by default.')
-                        ->default(fn () => (bool) config('modpack-manager.disable_egg_switching')),
+                        ->helperText('When enabled, installs and reinstalls leave the server\'s egg, variables, startup command, and Docker image untouched, never import or edit eggs, and skip egg reinstalls. On by default: turning it off lets any user who can install modpacks change panel-wide eggs.')
+                        ->default(fn () => EggSwitching::disabled()),
                 ]),
 
             Section::make('Installed-pack tracking')

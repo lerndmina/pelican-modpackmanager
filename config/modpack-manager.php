@@ -59,9 +59,16 @@ return [
         'max-tick-time',
     ],
 
-    // When enabled, modpack installs leave the server's current egg, variables,
-    // startup command, and Docker image untouched (no egg switching or loader reinstall).
-    'disable_egg_switching' => filter_var(env('MODPACK_MANAGER_DISABLE_EGG_SWITCHING', false), FILTER_VALIDATE_BOOLEAN),
+    // When enabled (the default), modpack installs leave the server's current egg,
+    // variables, startup command, and Docker image untouched (no egg switching, no egg
+    // imports from GitHub, no install-script edits, no loader reinstall). Fail-closed:
+    // only an explicit MODPACK_MANAGER_DISABLE_EGG_SWITCHING=false turns switching on;
+    // a missing or unreadable value keeps it disabled.
+    'disable_egg_switching' => (static function (): bool {
+        $value = env('MODPACK_MANAGER_DISABLE_EGG_SWITCHING');
+
+        return !($value === false || in_array(strtolower(trim((string) $value)), ['false', '0', 'off', 'no'], true));
+    })(),
 
     // When enabled, the installer writes a small .modpack-manager.json file into
     // each server's own files after a successful install, and the Modpacks page
