@@ -4,6 +4,7 @@ namespace Cosmii02\ModpackManager\Jobs;
 
 use Cosmii02\ModpackManager\Models\ModpackInstall;
 use Cosmii02\ModpackManager\Services\ModpackInstallService;
+use Cosmii02\ModpackManager\Support\InstallGate;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -69,6 +70,18 @@ class InstallModpackJob implements ShouldQueue
 
         if ($record->status !== 'pending') {
             Log::info("[ModpackManager] InstallModpackJob: record #{$this->installRecordId} is {$record->status}, not pending; skipping queued job.");
+            return;
+        }
+
+        // The Modpacks page allows one install per server; this guards against an
+        // older queued job or a direct dispatch running alongside another install.
+        $other = InstallGate::activeInstall($record->server_id, $record->id);
+        if ($other !== null && in_array($other->status, ['installing', 'cancelling'], true)) {
+            $record->update([
+                'status'        => 'failed',
+                'error_message' => 'Another modpack install was already running on this server. Nothing on the server was changed.',
+            ]);
+            $record->appendLog('Not started: another install (#' . $other->id . ') is running on this server.');
             return;
         }
 

@@ -14,6 +14,7 @@ use Cosmii02\ModpackManager\Services\FtbService;
 use Cosmii02\ModpackManager\Services\ModrinthService;
 use Cosmii02\ModpackManager\Services\UpdateCheckService;
 use Cosmii02\ModpackManager\Support\EggSwitching;
+use Cosmii02\ModpackManager\Support\InstallGate;
 use Cosmii02\ModpackManager\Support\Providers;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
@@ -1007,14 +1008,22 @@ class ModpackBrowserPage extends Page
         // Determine version label
         $versionLabel = $this->getVersionLabel($provider, $this->selectedVersion);
 
-        // Never put a new install behind a cancelled-but-still-running queue job.
+        // One install at a time per server, plus the cooldown and daily cap. Checked
+        // before the stale-state cleanup below so a queued or running install is
+        // never superseded, and again under a lock when the record is created.
+        if ($reason = InstallGate::refusal($server)) {
+            Notification::make()->title('Install not started')->body($reason)->warning()->persistent()->send();
+            return;
+        }
+
+        // Clear install records whose queue job is gone.
         if (!$this->prepareServerForNewInstall($server)) {
             $this->showInstallConfirmation = true;
             return;
         }
 
         // Create install record
-        $record = ModpackInstall::create([
+        [$record, $reason] = InstallGate::attempt($server, user()?->id, fn () => ModpackInstall::create([
             'server_id'       => $server->id,
             'provider'        => $provider,
             'modpack_id'      => (string) $this->selectedModpack['id'],
@@ -1025,7 +1034,12 @@ class ModpackBrowserPage extends Page
             'steps'           => (new ModpackInstall())->buildInitialSteps(),
             'progress'        => 0,
             'debug_log'       => ['[' . now()->format('H:i:s') . '] Install queued; waiting for the Pelican queue worker.'],
-        ]);
+        ]));
+
+        if ($record === null) {
+            Notification::make()->title('Install not started')->body($reason)->warning()->persistent()->send();
+            return;
+        }
 
         // Capture the name before closeModal() nulls out $selectedModpack.
         $modpackName = $this->selectedModpack['name'];

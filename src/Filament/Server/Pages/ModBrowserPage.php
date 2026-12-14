@@ -7,6 +7,7 @@ use App\Models\Server;
 use App\Models\ServerVariable;
 use App\Repositories\Daemon\DaemonFileRepository;
 use Cosmii02\ModpackManager\Repositories\RetryingDaemonFileRepository;
+use Cosmii02\ModpackManager\Support\InstallGate;
 use Cosmii02\ModpackManager\Support\OutboundGuard;
 use Cosmii02\ModpackManager\Support\Providers;
 use Cosmii02\ModpackManager\Services\CurseForgeService;
@@ -221,6 +222,22 @@ class ModBrowserPage extends Page
     private function authorizeManage(): void
     {
         abort_unless($this->userCanManage(), 403);
+    }
+
+    /** Files must not change under a running modpack install; tell the user and refuse. */
+    private function blockedByModpackInstall(): bool
+    {
+        if (InstallGate::activeInstall($this->getServer()) === null) {
+            return false;
+        }
+
+        Notification::make()
+            ->title('A modpack install is running on this server')
+            ->body('Wait for it to finish before adding, removing or toggling files here.')
+            ->warning()
+            ->send();
+
+        return true;
     }
 
     // ─── Lifecycle ────────────────────────────────────────────────────────────
@@ -889,6 +906,10 @@ class ModBrowserPage extends Page
     {
         $this->authorizeManage();
 
+        if ($this->blockedByModpackInstall()) {
+            return;
+        }
+
         if (!$this->selectedItem || !$this->selectedVersion) {
             Notification::make()->title('Please select a version.')->warning()->send();
             return;
@@ -970,6 +991,10 @@ class ModBrowserPage extends Page
     {
         $this->authorizeManage();
 
+        if ($this->blockedByModpackInstall()) {
+            return;
+        }
+
         $known = collect($this->installedFiles)->pluck('name')->all();
         if ($name === '' || basename($name) !== $name || !in_array($name, $known, true)) {
             Notification::make()->title('That file is no longer present.')->warning()->send();
@@ -1002,6 +1027,10 @@ class ModBrowserPage extends Page
     public function toggleInstalledFile(string $name): void
     {
         $this->authorizeManage();
+
+        if ($this->blockedByModpackInstall()) {
+            return;
+        }
 
         if (!$this->installedFileIsKnown($name)) {
             Notification::make()->title('That file is no longer present.')->warning()->send();

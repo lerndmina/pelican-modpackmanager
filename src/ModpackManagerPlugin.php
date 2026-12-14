@@ -5,6 +5,7 @@ namespace Cosmii02\ModpackManager;
 use App\Contracts\Plugins\HasPluginSettings;
 use App\Traits\EnvironmentWriterTrait;
 use Cosmii02\ModpackManager\Support\EggSwitching;
+use Cosmii02\ModpackManager\Support\InstallGate;
 use Cosmii02\ModpackManager\Support\Providers;
 use Filament\Contracts\Plugin;
 use Filament\Forms\Components\TagsInput;
@@ -66,6 +67,8 @@ class ModpackManagerPlugin implements Plugin, HasPluginSettings
             'store_metadata'     => (bool) config('modpack-manager.store_metadata'),
             'navigation_sort'    => (int) config('modpack-manager.navigation_sort'),
             'remote_download_concurrency' => (int) config('modpack-manager.remote_download_concurrency'),
+            'install_cooldown_minutes' => InstallGate::cooldownMinutes(),
+            'install_daily_limit' => InstallGate::dailyLimit(),
         ];
     }
 
@@ -164,6 +167,28 @@ class ModpackManagerPlugin implements Plugin, HasPluginSettings
                         ->default(fn () => (int) config('modpack-manager.remote_download_concurrency')),
                 ]),
 
+            Section::make('Install limits')
+                ->description('Per-server limits on modpack installs, stored in the database so restarting the panel does not reset them. Only one install can run on a server at a time.')
+                ->columns(2)
+                ->schema([
+                    TextInput::make('install_cooldown_minutes')
+                        ->label('Minutes between installs')
+                        ->numeric()
+                        ->step(1)
+                        ->minValue(0)
+                        ->placeholder('10')
+                        ->helperText('How long a server must wait after starting an install before it can start another. 0 turns the cooldown off.')
+                        ->default(fn () => InstallGate::cooldownMinutes()),
+                    TextInput::make('install_daily_limit')
+                        ->label('Installs per 24 hours')
+                        ->numeric()
+                        ->step(1)
+                        ->minValue(0)
+                        ->placeholder('5')
+                        ->helperText('Most installs a server can start in any 24 hours. 0 turns the cap off.')
+                        ->default(fn () => InstallGate::dailyLimit()),
+                ]),
+
             Section::make('About')
                 ->schema([
                     Placeholder::make('info')
@@ -214,6 +239,14 @@ class ModpackManagerPlugin implements Plugin, HasPluginSettings
 
         if (array_key_exists('remote_download_concurrency', $data)) {
             $values['MODPACK_MANAGER_REMOTE_DOWNLOAD_CONCURRENCY'] = (string) max(1, (int) $data['remote_download_concurrency']);
+        }
+
+        if (array_key_exists('install_cooldown_minutes', $data)) {
+            $values['MODPACK_MANAGER_INSTALL_COOLDOWN_MINUTES'] = (string) max(0, (int) $data['install_cooldown_minutes']);
+        }
+
+        if (array_key_exists('install_daily_limit', $data)) {
+            $values['MODPACK_MANAGER_INSTALL_DAILY_LIMIT'] = (string) max(0, (int) $data['install_daily_limit']);
         }
 
         $this->writeToEnvironment($values);

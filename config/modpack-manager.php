@@ -86,6 +86,15 @@ return [
         return $providers;
     })(),
 
+    // Per-server limits on modpack installs, counted in the database (table
+    // modpack_install_attempts) so a panel restart does not reset them. A server
+    // must wait cooldown_minutes after starting an install before the next one,
+    // and may start at most daily_limit installs in any 24 hours. 0 turns a limit off.
+    'rate_limit' => [
+        'cooldown_minutes' => max(0, (int) env('MODPACK_MANAGER_INSTALL_COOLDOWN_MINUTES', 10)),
+        'daily_limit'      => max(0, (int) env('MODPACK_MANAGER_INSTALL_DAILY_LIMIT', 5)),
+    ],
+
     // When enabled, the installer writes a small .modpack-manager.json file into
     // each server's own files after a successful install, and the Modpacks page
     // reads it to recover the "currently installed" pack when no database record
