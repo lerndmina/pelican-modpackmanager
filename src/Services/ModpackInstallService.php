@@ -233,6 +233,42 @@ class ModpackInstallService
             . "Do not start it as it is; {$restore}.";
     }
 
+    /**
+     * Refuse when a pack's declared size cannot fit in the server's disk limit,
+     * and warn when it probably will not fit in the space left. Wings reports
+     * disk use with a delay (and still enforces the limit itself), so only the
+     * hard limit is a refusal.
+     */
+    private function assertFitsDisk(ModpackInstall $record, int $bytes, string $what): void
+    {
+        $limitMiB = (int) ($record->server?->disk ?? 0);
+        if ($limitMiB <= 0 || $bytes <= 0) {
+            return; // Unlimited disk, or nothing declared.
+        }
+
+        $limit = $limitMiB * 1024 * 1024;
+        if ($bytes > $limit) {
+            throw new RuntimeException(
+                "{$what} need about " . $this->humanBytes($bytes) . ', more than this server\'s whole disk limit of '
+                . $this->humanBytes($limit) . '. The install was stopped; ask the panel admin for more disk space or choose a smaller pack.'
+            );
+        }
+
+        try {
+            $used = $this->daemonServer($record)->getDetails(5)['utilization']['disk_bytes'] ?? null;
+        } catch (Throwable) {
+            $used = null;
+        }
+
+        if (is_numeric($used) && $bytes > $limit - (int) $used) {
+            $record->appendLog(
+                "  WARNING: {$what} need about " . $this->humanBytes($bytes) . ', but only about '
+                . $this->humanBytes(max(0, $limit - (int) $used)) . ' of the ' . $this->humanBytes($limit)
+                . ' disk limit looks free. If the disk fills up, the install fails and the server is left partly installed.'
+            );
+        }
+    }
+
     /** Root folders that hold a world (a level.dat), keyed by name. */
     private function detectWorldFolders(): array
     {
@@ -396,6 +432,14 @@ class ModpackInstallService
 
         if (!empty($plan['configsUrl'])) {
             OutboundGuard::assertDownloadUrl((string) $plan['configsUrl'], $provider);
+        }
+
+        $declared = 0;
+        foreach ($plan['files'] ?? [] as $file) {
+            $declared += max(0, (int) ($file['size'] ?? 0));
+        }
+        if ($declared > 0) {
+            $this->assertFitsDisk($record, $declared, 'The pack\'s files');
         }
 
         $defaultDir = ($plan['mode'] ?? null) === 'atlauncher' ? 'mods' : '';
@@ -1408,6 +1452,9 @@ class ModpackInstallService
         }
 
         $record->appendLog('  Download complete: ' . $this->humanBytes($lastSize));
+
+        // Extracting needs room for the archive and its contents side by side.
+        $this->assertFitsDisk($record, $lastSize * 2, 'Extracting the archive');
         $record->update(['progress' => 48]);
         $record->markStepDone('download');
     }
@@ -3716,6 +3763,11 @@ SCRIPT;
 
         // Never write pack files into a world the user chose to keep.
         $downloads = $this->withoutProtectedWorldPaths($downloads);
+
+        $declared = array_sum(array_map(fn (array $d) => max(0, (int) ($d['size'] ?? 0)), $downloads));
+        if ($declared > 0) {
+            $this->assertFitsDisk($record, $declared, 'The pack\'s files');
+        }
 
         // Wings cannot pull an empty file (its completion check needs a non-zero size),
         // so files the source lists as zero bytes are written directly.
