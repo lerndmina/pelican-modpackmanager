@@ -14,6 +14,7 @@ use Cosmii02\ModpackManager\Services\FtbService;
 use Cosmii02\ModpackManager\Services\ModrinthService;
 use Cosmii02\ModpackManager\Services\UpdateCheckService;
 use Cosmii02\ModpackManager\Support\EggSwitching;
+use Cosmii02\ModpackManager\Support\Providers;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -499,9 +500,19 @@ class ModpackBrowserPage extends Page
         $this->loadModpacks();
     }
 
+    /**
+     * Modpack sources the admin left enabled (CurseForge also needs an API key).
+     *
+     * @return array<int, string>
+     */
+    public function availableProviders(): array
+    {
+        return Providers::filter(self::COMBINED_PROVIDERS);
+    }
+
     public function setProvider(string $provider): void
     {
-        if (!in_array($provider, ['all', 'curseforge', 'modrinth', 'ftb', 'atlauncher'], true)) {
+        if ($provider !== 'all' && !in_array($provider, $this->availableProviders(), true)) {
             return;
         }
 
@@ -932,7 +943,13 @@ class ModpackBrowserPage extends Page
 
         $this->showInstallConfirmation = false;
         $server   = $this->getServer();
-        $provider = $this->selectedModpack['provider'];
+        $provider = (string) ($this->selectedModpack['provider'] ?? '');
+
+        // selectedModpack is Livewire state the browser can edit: only enabled sources.
+        if (!in_array($provider, $this->availableProviders(), true)) {
+            Notification::make()->title('This source is not available on this panel.')->danger()->send();
+            return;
+        }
 
         if ($this->createBackup) {
             abort_unless(user()?->can(SubuserPermission::BackupCreate, $server), 403);
@@ -1676,9 +1693,8 @@ class ModpackBrowserPage extends Page
     private function searchAllProviders(string $query, int $page = 0, int $perProvider = 0, array $filters = []): array
     {
         $providers = array_values(array_filter(
-            self::COMBINED_PROVIDERS,
+            $this->availableProviders(),
             fn (string $provider) => $this->providerSupportsFilters($provider, $filters)
-                && ($provider !== 'curseforge' || CurseForgeService::isConfigured())
         ));
 
         if (empty($providers)) {

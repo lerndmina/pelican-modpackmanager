@@ -70,6 +70,22 @@ return [
         return !($value === false || in_array(strtolower(trim((string) $value)), ['false', '0', 'off', 'no'], true));
     })(),
 
+    // Which content providers the panel may contact. A disabled provider is hidden,
+    // refused by every action and blocked by the outbound HTTP guard. Modrinth and
+    // CurseForge are on by default (CurseForge also needs an API key); FTB,
+    // ATLauncher, Spigot and Hangar are off unless an admin turns them on.
+    // Only an explicit true/false env value changes the default.
+    'providers' => (static function (): array {
+        $providers = [];
+        foreach (['modrinth' => true, 'curseforge' => true, 'ftb' => false, 'atlauncher' => false, 'spigot' => false, 'hangar' => false] as $name => $default) {
+            $value = env('MODPACK_MANAGER_PROVIDER_' . strtoupper($name));
+            $parsed = is_bool($value) ? $value : filter_var((string) $value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            $providers[$name] = ($value === null || $value === '' || $parsed === null) ? $default : $parsed;
+        }
+
+        return $providers;
+    })(),
+
     // When enabled, the installer writes a small .modpack-manager.json file into
     // each server's own files after a successful install, and the Modpacks page
     // reads it to recover the "currently installed" pack when no database record

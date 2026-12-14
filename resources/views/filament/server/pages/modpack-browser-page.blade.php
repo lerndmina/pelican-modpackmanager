@@ -849,10 +849,11 @@
 
             <div class="mpm-pills">
                 <button type="button" wire:click="setProvider('all')" class="mpm-pill mpm-pill--all {{ $provider === 'all' ? 'is-active' : '' }}"><span class="dot"></span> All sources</button>
-                <button type="button" wire:click="setProvider('curseforge')" class="mpm-pill mpm-pill--cf {{ $provider === 'curseforge' ? 'is-active' : '' }}"><span class="dot"></span> CurseForge</button>
-                <button type="button" wire:click="setProvider('modrinth')" class="mpm-pill mpm-pill--mr {{ $provider === 'modrinth' ? 'is-active' : '' }}"><span class="dot"></span> Modrinth</button>
-                <button type="button" wire:click="setProvider('ftb')" class="mpm-pill mpm-pill--ftb {{ $provider === 'ftb' ? 'is-active' : '' }}"><span class="dot"></span> FTB</button>
-                <button type="button" wire:click="setProvider('atlauncher')" class="mpm-pill mpm-pill--atl {{ $provider === 'atlauncher' ? 'is-active' : '' }}"><span class="dot"></span> ATLauncher</button>
+                @php $mpmSources = $this->availableProviders(); @endphp
+                @if(in_array('curseforge', $mpmSources, true))<button type="button" wire:click="setProvider('curseforge')" class="mpm-pill mpm-pill--cf {{ $provider === 'curseforge' ? 'is-active' : '' }}"><span class="dot"></span> CurseForge</button>@endif
+                @if(in_array('modrinth', $mpmSources, true))<button type="button" wire:click="setProvider('modrinth')" class="mpm-pill mpm-pill--mr {{ $provider === 'modrinth' ? 'is-active' : '' }}"><span class="dot"></span> Modrinth</button>@endif
+                @if(in_array('ftb', $mpmSources, true))<button type="button" wire:click="setProvider('ftb')" class="mpm-pill mpm-pill--ftb {{ $provider === 'ftb' ? 'is-active' : '' }}"><span class="dot"></span> FTB</button>@endif
+                @if(in_array('atlauncher', $mpmSources, true))<button type="button" wire:click="setProvider('atlauncher')" class="mpm-pill mpm-pill--atl {{ $provider === 'atlauncher' ? 'is-active' : '' }}"><span class="dot"></span> ATLauncher</button>@endif
 
                 @php $activeFilters = $this->getActiveFilterCount(); @endphp
                 <button type="button" class="mpm-filterbtn {{ $activeFilters ? 'is-on' : '' }}" @click="filtersOpen = !filtersOpen" :class="{ 'is-open': filtersOpen }">
@@ -933,7 +934,7 @@
                     </div>
                 </div>
                 @if($provider === 'all')
-                    <p class="mpm-filter-note" style="margin-top:12px;">All sources includes CurseForge, Modrinth, FTB and ATLauncher. If a selected filter is not exposed by a provider, that provider is left out instead of showing incorrect matches.</p>
+                    <p class="mpm-filter-note" style="margin-top:12px;">All sources includes {{ implode(', ', array_map(fn ($p) => \Cosmii02\ModpackManager\Support\Providers::LABELS[$p] ?? $p, $this->availableProviders())) }}. If a selected filter is not exposed by a provider, that provider is left out instead of showing incorrect matches.</p>
                 @endif
                 <div class="mpm-filteractions">
                     @if($activeFilters)

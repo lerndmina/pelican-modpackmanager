@@ -2,6 +2,9 @@
 
 namespace Cosmii02\ModpackManager\Services;
 
+use Cosmii02\ModpackManager\Support\OutboundGuard;
+use Cosmii02\ModpackManager\Support\Providers;
+
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -21,7 +24,8 @@ class HangarService
 
     public function __construct()
     {
-        $this->client = Http::withHeaders([
+        Providers::assertEnabled('hangar');
+        $this->client = OutboundGuard::api('hangar')->withHeaders([
             'User-Agent' => 'pelican-modpack-manager/1.7.3 (+https://github.com/cosmii02/pelican-modpackmanager)',
             'Accept'     => 'application/json',
         ])->baseUrl(self::BASE_URL)->timeout(20);
@@ -151,13 +155,15 @@ class HangarService
         $url = (string) ($download['downloadUrl'] ?? '');
         $name = (string) ($download['fileInfo']['name'] ?? '');
 
-        if ($url !== '' && $name !== '') {
+        if ($url !== '' && $name !== '' && OutboundGuard::isAllowedDownload($url, 'hangar')) {
             return [$url, $name];
         }
 
+        // External links point anywhere on the internet; only accept one that is
+        // on Hangar's own download allowlist.
         $external = (string) ($download['externalUrl'] ?? '');
         $path = (string) parse_url($external, PHP_URL_PATH);
-        if (preg_match('#^https://#i', $external) && preg_match('/\.jar$/i', $path)) {
+        if (preg_match('#^https://#i', $external) && preg_match('/\.jar$/i', $path) && OutboundGuard::isAllowedDownload($external, 'hangar')) {
             return [$external, basename(rawurldecode($path))];
         }
 

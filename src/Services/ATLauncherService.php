@@ -2,6 +2,9 @@
 
 namespace Cosmii02\ModpackManager\Services;
 
+use Cosmii02\ModpackManager\Support\OutboundGuard;
+use Cosmii02\ModpackManager\Support\Providers;
+
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -35,7 +38,9 @@ class ATLauncherService
 
     private function client(): PendingRequest
     {
-        return Http::withHeaders([
+        Providers::assertEnabled('atlauncher');
+
+        return OutboundGuard::api('atlauncher', 40)->withHeaders([
             'User-Agent' => self::UA,
             'Accept'     => 'application/json',
         ])->timeout(40);

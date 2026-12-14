@@ -17,6 +17,8 @@ use Cosmii02\ModpackManager\Exceptions\InstallCancelledException;
 use Cosmii02\ModpackManager\Models\ModpackInstall;
 use Cosmii02\ModpackManager\Repositories\RetryingDaemonFileRepository;
 use Cosmii02\ModpackManager\Support\EggSwitching;
+use Cosmii02\ModpackManager\Support\OutboundGuard;
+use Cosmii02\ModpackManager\Support\Providers;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -88,6 +90,7 @@ class ModpackInstallService
         $this->fileRepo->setServer($server);
         $this->preexistingMods = [];
         $this->stagedKeepEntries = [];
+        $this->sourceProvider = null;
 
         try {
             $this->ensureInstallNotDismissed($record);
@@ -178,6 +181,14 @@ class ModpackInstallService
      * Mirror the installed modpack artwork onto Pelican's server icon. This is
      * cosmetic and must never turn an otherwise successful install into a failure.
      */
+    /** The provider the current install's files come from (FTB when a CurseForge pack is rerouted). */
+    private ?string $sourceProvider = null;
+
+    private function sourceProvider(ModpackInstall $record): string
+    {
+        return $this->sourceProvider ?? (string) $record->provider;
+    }
+
     private function syncServerIcon(ModpackInstall $record): void
     {
         $url = $this->resolveServerIconUrl($record);
@@ -187,24 +198,18 @@ class ModpackInstallService
         }
 
         try {
-            if (!$this->isPublicHttpUrl($url)) {
-                throw new RuntimeException('artwork URL does not point to a public address');
-            }
-
-            $response = Http::withHeaders([
-                'User-Agent' => 'pelican-modpack-manager/1.6.9',
-                'Accept' => 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
-            ])->withOptions([
-                'allow_redirects' => [
-                    'max' => 3,
-                    'protocols' => ['http', 'https'],
-                    'on_redirect' => function ($request, $response, $uri): void {
-                        if (!$this->isPublicHttpUrl((string) $uri)) {
-                            throw new RuntimeException('artwork redirect does not point to a public address');
-                        }
-                    },
-                ],
-            ])->connectTimeout(10)->timeout(30)->retry(2, 250, throw: false)->get($url);
+            // The artwork URL can come from the browser (Livewire state), so it is
+            // only fetched from the provider's own image hosts, over https, with
+            // private addresses, redirects off-list and large bodies refused.
+            $response = OutboundGuard::guard(
+                Http::withHeaders([
+                    'User-Agent' => 'pelican-modpack-manager/1.6.9',
+                    'Accept' => 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
+                ])->connectTimeout(10)->timeout(30),
+                OutboundGuard::imageHosts((string) $record->provider),
+                (string) $record->provider,
+                OutboundGuard::IMAGE_MAX_BYTES,
+            )->retry(2, 250, throw: false)->get($url);
 
             if ($response->failed()) {
                 throw new RuntimeException('image request returned HTTP ' . $response->status());
@@ -260,42 +265,19 @@ class ModpackInstallService
     }
 
     /**
-     * The Panel fetches pack artwork itself, so refuse anything that resolves to a
-     * private, loopback, link-local or reserved address.
+     * Pack manifests name the paths their files go to. Refuse anything that is
+     * absolute after trimming, climbs out with "..", or carries control bytes.
      */
-    private function isPublicHttpUrl(string $url): bool
+    private function assertSafeRelativePath(string $path): void
     {
-        if (!in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['http', 'https'], true)) {
-            return false;
-        }
+        $path = str_replace('\\', '/', $path);
+        $trimmed = ltrim($path, '/');
+        $name = basename($trimmed);
 
-        $host = trim((string) parse_url($url, PHP_URL_HOST), '[]');
-        if ($host === '') {
-            return false;
+        if ($trimmed === '' || $name === '' || $name === '.' || $name === '..' || preg_match('/[\x00-\x1f]/', $path)
+            || in_array('..', explode('/', $trimmed), true) || preg_match('#^[a-z]:#i', $trimmed)) {
+            throw new RuntimeException('The pack lists a file with an unsafe path (' . substr(preg_replace('/[\x00-\x1f]/', '?', $path), 0, 120) . '); nothing outside the server folder may be written.');
         }
-
-        if (filter_var($host, FILTER_VALIDATE_IP)) {
-            $ips = [$host];
-        } else {
-            $ips = gethostbynamel($host) ?: [];
-            foreach (@dns_get_record($host, DNS_AAAA) ?: [] as $record) {
-                if (!empty($record['ipv6'])) {
-                    $ips[] = $record['ipv6'];
-                }
-            }
-        }
-
-        if (empty($ips)) {
-            return false;
-        }
-
-        foreach ($ips as $ip) {
-            if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private function resolveServerIconUrl(ModpackInstall $record): ?string
@@ -387,6 +369,10 @@ class ModpackInstallService
      */
     private function resolvePlan(ModpackInstall $record, array $spec): array
     {
+        // A source switched off after the install was queued must not run.
+        Providers::assertEnabled((string) ($spec['provider'] ?? ''));
+        $this->sourceProvider = (string) $spec['provider'];
+
         if ($spec['provider'] === 'modrinth') {
             $url = $spec['mrpack_url'] ?? null;
             if (empty($url)) {
@@ -498,7 +484,12 @@ class ModpackInstallService
             return $plan;
         }
 
+        if (!Providers::enabled('ftb')) {
+            throw new RuntimeException("This server pack is only FTB's installer script, and the FTB source is disabled on this panel. Pick another pack or version.");
+        }
+
         $record->appendLog("  This server pack is FTB's installer script (FTB pack {$pack[1]}, version {$version[1]}) — installing that version from the FTB API instead.");
+        $this->sourceProvider = 'ftb';
 
         foreach (['install.sh', 'install.bat'] as $file) {
             try {
@@ -1127,6 +1118,7 @@ class ModpackInstallService
         $record->appendLog('Telling Wings to download the modpack archive…');
         $record->appendLog("  Source: {$url}");
 
+        OutboundGuard::assertDownloadUrl($url, $this->sourceProvider($record));
         $this->fileRepo->pull($url, '/', [
             'filename'   => self::ARCHIVE_NAME,
             'foreground' => false,
@@ -2300,7 +2292,7 @@ class ModpackInstallService
         $prefix .= '.';
 
         try {
-            $xml = Cache::remember('modpack-manager:neoforge-maven-metadata', now()->addHour(), fn () => Http::timeout(15)
+            $xml = Cache::remember('modpack-manager:neoforge-maven-metadata', now()->addHour(), fn () => OutboundGuard::guard(Http::timeout(15), OutboundGuard::LOADER_HOSTS, null, 4 * 1024 * 1024)
                 ->get('https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml')
                 ->throw()
                 ->body());
@@ -3033,7 +3025,7 @@ SCRIPT;
         try {
             $record->appendLog("  No current official Pelican {$loader} egg is installed — downloading it from pelican-eggs/minecraft…");
 
-            $response = Http::timeout(20)->retry(2, 300)->get($source['url']);
+            $response = OutboundGuard::guard(Http::timeout(20), OutboundGuard::LOADER_HOSTS, null, 4 * 1024 * 1024)->retry(2, 300)->get($source['url']);
             if (!$response->successful() || trim($response->body()) === '') {
                 throw new RuntimeException('GitHub returned HTTP ' . $response->status());
             }
@@ -3165,6 +3157,7 @@ SCRIPT;
                 throw new RuntimeException('A server-supported Modrinth file entry is missing its path or download URL.');
             }
 
+            $this->assertSafeRelativePath((string) $path);
             $dir  = trim(str_replace('\\', '/', dirname($path)), '/');
             $name = basename($path);
             $remoteDir = $dir === '' || $dir === '.' ? '/' : '/' . $dir;
@@ -3245,6 +3238,7 @@ SCRIPT;
             }
 
             $dir       = trim((string) ($f['dir'] ?? ''), '/');
+            $this->assertSafeRelativePath($dir === '' ? (string) $name : $dir . '/' . $name);
             $remoteDir = $dir === '' ? '/' : '/' . $dir;
 
             if ($remoteDir !== '/' && !isset($createdDirs[$remoteDir])) {
@@ -3317,6 +3311,7 @@ SCRIPT;
                 throw new RuntimeException('ATLauncher returned a required server file without a download URL or filename.');
             }
 
+            $this->assertSafeRelativePath(trim((string) ($f['dir'] ?? 'mods'), '/') . '/' . $name);
             $remoteDir = '/' . trim((string) ($f['dir'] ?? 'mods'), '/');
             $downloads[] = ['url' => $url, 'dir' => $remoteDir, 'name' => $name];
         }
@@ -3326,6 +3321,7 @@ SCRIPT;
 
         if (!empty($plan['configsUrl'])) {
             $record->appendLog('  Downloading the pack config bundle…');
+            OutboundGuard::assertDownloadUrl((string) $plan['configsUrl'], 'atlauncher');
             $this->fileRepo->pull($plan['configsUrl'], '/', ['filename' => self::ARCHIVE_NAME, 'foreground' => false]);
 
             $deadline = time() + 300;
@@ -3429,6 +3425,14 @@ SCRIPT;
      */
     private function pullFilesThrottled(ModpackInstall $record, array $downloads): void
     {
+        // Check the whole list before the first file is touched: every URL must be
+        // on the provider's download allowlist and every path must stay inside the
+        // server root as a plain relative path.
+        foreach ($downloads as $download) {
+            OutboundGuard::assertDownloadUrl((string) ($download['url'] ?? ''), $this->sourceProvider($record));
+            $this->assertSafeRelativePath(trim((string) ($download['dir'] ?? ''), '/') . '/' . ($download['name'] ?? ''));
+        }
+
         // Wings cannot pull an empty file (its completion check needs a non-zero size),
         // so files the source lists as zero bytes are written directly.
         $downloads = array_values(array_filter($downloads, function (array $download): bool {
@@ -3781,7 +3785,12 @@ SCRIPT;
 
         for ($attempt = 1; $attempt <= 3 && !empty($pending); $attempt++) {
             $responses = Http::pool(fn ($pool) => array_map(
-                fn ($index) => $pool->as((string) $index)
+                fn ($index) => OutboundGuard::guard(
+                    $pool->as((string) $index),
+                    OutboundGuard::downloadHosts($this->sourceProvider($record)),
+                    $this->sourceProvider($record),
+                    OutboundGuard::DOWNLOAD_MAX_BYTES,
+                )
                     ->withHeaders(['User-Agent' => 'pelican-modpack-manager/1.6.9'])
                     ->connectTimeout(10)
                     ->timeout(60)
@@ -3925,7 +3934,12 @@ SCRIPT;
 
                     foreach ($remaining as $index => $file) {
                         $lastCancelCheck = 0.0;
-                        $requests[] = $pool->as((string) $index)
+                        $requests[] = OutboundGuard::guard(
+                            $pool->as((string) $index),
+                            OutboundGuard::downloadHosts($this->sourceProvider($record)),
+                            $this->sourceProvider($record),
+                            OutboundGuard::DOWNLOAD_MAX_BYTES,
+                        )
                             ->withHeaders([
                                 'User-Agent' => 'pelican-modpack-manager/1.6.9',
                             ])

@@ -2,6 +2,9 @@
 
 namespace Cosmii02\ModpackManager\Services;
 
+use Cosmii02\ModpackManager\Support\OutboundGuard;
+use Cosmii02\ModpackManager\Support\Providers;
+
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -57,7 +60,8 @@ class CurseForgeService
             throw new RuntimeException('CurseForge API key is not configured. Please add it in Admin → Plugins → Modpack/Mod/Plugin Manager.');
         }
 
-        $this->client = Http::withHeaders([
+        Providers::assertEnabled('curseforge');
+        $this->client = OutboundGuard::api('curseforge')->withHeaders([
             'x-api-key'    => $apiKey,
             'Content-Type' => 'application/json',
             'Accept'       => 'application/json',
@@ -816,7 +820,7 @@ class CurseForgeService
         $url = "https://www.curseforge.com/minecraft/modpacks/{$slug}/files/{$clientFileId}/additional-files";
 
         try {
-            $response = Http::timeout(20)->accept('text/html')->get($url);
+            $response = OutboundGuard::api('curseforge', 20, 4 * 1024 * 1024)->accept('text/html')->get($url);
         } catch (Throwable $e) {
             Log::info('[ModpackManager] CurseForge additional-files page lookup skipped', [
                 'mod_id' => $modId,

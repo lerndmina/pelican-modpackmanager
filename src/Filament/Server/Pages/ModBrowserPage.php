@@ -6,6 +6,9 @@ use App\Enums\SubuserPermission;
 use App\Models\Server;
 use App\Models\ServerVariable;
 use App\Repositories\Daemon\DaemonFileRepository;
+use Cosmii02\ModpackManager\Repositories\RetryingDaemonFileRepository;
+use Cosmii02\ModpackManager\Support\OutboundGuard;
+use Cosmii02\ModpackManager\Support\Providers;
 use Cosmii02\ModpackManager\Services\CurseForgeService;
 use Cosmii02\ModpackManager\Services\HangarService;
 use Cosmii02\ModpackManager\Services\ModrinthService;
@@ -392,7 +395,8 @@ class ModBrowserPage extends Page
     /** @return string[] Sources offered for the current mode. */
     public function providersForMode(): array
     {
-        return $this->mode === 'plugins' ? self::PLUGIN_PROVIDERS : self::MOD_PROVIDERS;
+        // Only providers the admin left enabled (CurseForge also needs its API key).
+        return Providers::filter($this->mode === 'plugins' ? self::PLUGIN_PROVIDERS : self::MOD_PROVIDERS);
     }
 
     /** Human label for the current mode. */
@@ -909,7 +913,14 @@ class ModBrowserPage extends Page
         $server = $this->getServer();
 
         try {
-            $repo = app(DaemonFileRepository::class);
+            $this->assertSafeDownload($provider, $url, $fileName);
+        } catch (Throwable $e) {
+            Notification::make()->title('Download refused')->body($e->getMessage())->danger()->send();
+            return;
+        }
+
+        try {
+            $repo = app(RetryingDaemonFileRepository::class);
             $repo->setServer($server);
 
             // Make sure the destination exists (fresh servers may lack it).
@@ -1312,6 +1323,25 @@ class ModBrowserPage extends Page
         }
 
         return [$url, $file['filename'] ?? null];
+    }
+
+    /**
+     * The URL and file name come from the provider's API response. Only hand Wings
+     * an https link on that provider's download allowlist, for a source that is
+     * enabled here, saved under a plain file name.
+     */
+    private function assertSafeDownload(mixed $provider, mixed $url, mixed $fileName): void
+    {
+        if (!is_string($provider) || !in_array($provider, $this->providersForMode(), true)) {
+            throw new \RuntimeException('This source is not available here.');
+        }
+
+        OutboundGuard::assertDownloadUrl((string) $url, $provider);
+
+        if (!is_string($fileName) || $fileName === '' || in_array($fileName, ['.', '..'], true)
+            || basename(str_replace('\\', '/', $fileName)) !== $fileName || preg_match('/[\x00-\x1f]/', $fileName)) {
+            throw new \RuntimeException('The file name is not safe.');
+        }
     }
 
     /**

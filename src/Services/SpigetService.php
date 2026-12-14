@@ -2,6 +2,9 @@
 
 namespace Cosmii02\ModpackManager\Services;
 
+use Cosmii02\ModpackManager\Support\OutboundGuard;
+use Cosmii02\ModpackManager\Support\Providers;
+
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Support\Facades\Cache;
@@ -29,7 +32,8 @@ class SpigetService
 
     public function __construct()
     {
-        $this->client = Http::withHeaders([
+        Providers::assertEnabled('spigot');
+        $this->client = OutboundGuard::api('spigot')->withHeaders([
             'User-Agent' => 'pelican-modpack-manager/1.7.3 (+https://github.com/cosmii02/pelican-modpackmanager)',
             'Accept'     => 'application/json',
         ])->baseUrl(self::BASE_URL)->timeout(20);
@@ -155,14 +159,20 @@ class SpigetService
         }
 
         try {
-            $response = Http::withHeaders(['User-Agent' => 'pelican-modpack-manager/1.7.3 (+https://github.com/cosmii02/pelican-modpackmanager)'])
-                ->withoutRedirecting()
-                ->timeout(20)
-                ->get($url);
+            // Only the Location header is needed: the guard checks this hop but
+            // does not follow it, and the size cap keeps the body tiny.
+            $response = OutboundGuard::guard(
+                Http::withHeaders(['User-Agent' => 'pelican-modpack-manager/1.7.3 (+https://github.com/cosmii02/pelican-modpackmanager)'])->timeout(20),
+                OutboundGuard::apiHosts('spigot'),
+                'spigot',
+                1024 * 1024,
+                followRedirects: false,
+            )->get($url);
 
             $location = $response->header('Location');
-            if ($response->redirect() && is_string($location) && preg_match('#^https://#i', $location)) {
-                return $location;
+            if ($response->redirect() && is_string($location) && $location !== '') {
+                // Only a CDN link on Spiget's own download hosts is handed to Wings.
+                return OutboundGuard::assertDownloadUrl($location, 'spigot');
             }
         } catch (Throwable $e) {
             Log::info('[ModpackManager] Spiget download redirect lookup failed', ['error' => $e->getMessage()]);
@@ -187,9 +197,11 @@ class SpigetService
                 : [null, null];
         }
 
+        // External links point anywhere on the internet; only accept one that is
+        // on Spigot's own download allowlist (in practice: none).
         $external = (string) ($file['externalUrl'] ?? '');
         $path = (string) parse_url($external, PHP_URL_PATH);
-        if (preg_match('#^https://#i', $external) && preg_match('/\.jar$/i', $path)) {
+        if (preg_match('#^https://#i', $external) && preg_match('/\.jar$/i', $path) && OutboundGuard::isAllowedDownload($external, 'spigot')) {
             return [$external, basename(rawurldecode($path))];
         }
 
@@ -246,7 +258,7 @@ class SpigetService
 
         try {
             $responses = Http::pool(fn (Pool $pool) => array_map(
-                fn (int $id) => $pool->as((string) $id)
+                fn (int $id) => OutboundGuard::guard($pool->as((string) $id), OutboundGuard::apiHosts('spigot'), 'spigot')
                     ->withHeaders(['User-Agent' => 'pelican-modpack-manager/1.7.3 (+https://github.com/cosmii02/pelican-modpackmanager)', 'Accept' => 'application/json'])
                     ->timeout(10)
                     ->get(self::BASE_URL . "/authors/{$id}", ['fields' => 'id,name']),

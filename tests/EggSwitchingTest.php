@@ -11,6 +11,7 @@ use Cosmii02\ModpackManager\Tests\ModpackManagerTestCase;
 use Illuminate\Support\Facades\Http;
 
 require_once __DIR__ . '/ModpackManagerTestCase.php';
+require_once __DIR__ . '/Helpers.php';
 
 uses(ModpackManagerTestCase::class);
 
@@ -37,20 +38,6 @@ function eggSwitchingConfigWith(?string $value): bool
             putenv("{$key}={$previous[0]}");
         }
     }
-}
-
-function installService(?RetryingDaemonFileRepository $repo = null): ModpackInstallService
-{
-    $repo ??= Mockery::mock(RetryingDaemonFileRepository::class)->shouldIgnoreMissing();
-
-    return new ModpackInstallService($repo);
-}
-
-function callPrivate(object $object, string $method, array $args)
-{
-    $ref = new ReflectionMethod($object, $method);
-
-    return $ref->invokeArgs($object, $args);
 }
 
 it('keeps egg switching disabled unless an admin explicitly turns it off', function (?string $env, bool $disabled) {

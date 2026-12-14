@@ -2,6 +2,9 @@
 
 namespace Cosmii02\ModpackManager\Services;
 
+use Cosmii02\ModpackManager\Support\OutboundGuard;
+use Cosmii02\ModpackManager\Support\Providers;
+
 use Illuminate\Http\Client\Pool;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -32,7 +35,9 @@ class FtbService
 
     private function client()
     {
-        return Http::baseUrl(self::BASE_URL)
+        Providers::assertEnabled('ftb');
+
+        return OutboundGuard::api('ftb')->baseUrl(self::BASE_URL)
             ->acceptJson()
             ->withHeaders(['User-Agent' => 'pelican-modpack-manager/1.0'])
             ->timeout(30);
@@ -96,7 +101,7 @@ class FtbService
         }
 
         $responses = Http::pool(fn (Pool $pool) => array_map(
-            fn ($id) => $pool->as((string) $id)
+            fn ($id) => OutboundGuard::guard($pool->as((string) $id), OutboundGuard::apiHosts('ftb'), 'ftb')
                 ->baseUrl(self::BASE_URL)
                 ->acceptJson()
                 ->withHeaders(['User-Agent' => 'pelican-modpack-manager/1.0'])

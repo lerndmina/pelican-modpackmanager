@@ -5,6 +5,7 @@ namespace Cosmii02\ModpackManager;
 use App\Contracts\Plugins\HasPluginSettings;
 use App\Traits\EnvironmentWriterTrait;
 use Cosmii02\ModpackManager\Support\EggSwitching;
+use Cosmii02\ModpackManager\Support\Providers;
 use Filament\Contracts\Plugin;
 use Filament\Forms\Components\TagsInput;
 use Filament\Forms\Components\TextInput;
@@ -52,7 +53,12 @@ class ModpackManagerPlugin implements Plugin, HasPluginSettings
     // fallback in case the panel ever renders the form unfilled.
     public function getSettingsFormData(): array
     {
-        return [
+        $sources = [];
+        foreach (Providers::ALL as $provider) {
+            $sources['provider_' . $provider] = Providers::configured($provider);
+        }
+
+        return $sources + [
             'curseforge_api_key' => config('modpack-manager.curseforge_api_key'),
             'modrinth_token'     => config('modpack-manager.modrinth_token'),
             'required_egg_tags'  => config('modpack-manager.required_egg_tags'),
@@ -66,6 +72,21 @@ class ModpackManagerPlugin implements Plugin, HasPluginSettings
     public function getSettingsForm(): array
     {
         return [
+            Section::make('Sources')
+                ->description('Which sites the panel and your servers may download from. A source that is off is hidden from users, refused by every action, and blocked by the panel\'s outbound request guard. Every source only reaches its own API and download hosts.')
+                ->columns(2)
+                ->schema(array_map(
+                    fn (string $provider) => Toggle::make('provider_' . $provider)
+                        ->label(Providers::LABELS[$provider])
+                        ->helperText(match ($provider) {
+                            'curseforge' => 'On by default; also needs the API key below.',
+                            'modrinth' => 'On by default.',
+                            default => 'Off by default.',
+                        })
+                        ->default(fn () => Providers::configured($provider)),
+                    Providers::ALL,
+                )),
+
             Section::make('CurseForge')
                 ->description('Required for browsing and installing modpacks from CurseForge.')
                 ->schema([
@@ -171,6 +192,12 @@ class ModpackManagerPlugin implements Plugin, HasPluginSettings
                 fn ($t) => $t !== ''
             ));
             $values['MODPACK_MANAGER_EGG_TAGS'] = implode(',', $tags);
+        }
+
+        foreach (Providers::ALL as $provider) {
+            if (array_key_exists('provider_' . $provider, $data)) {
+                $values['MODPACK_MANAGER_PROVIDER_' . strtoupper($provider)] = $data['provider_' . $provider] ? 'true' : 'false';
+            }
         }
 
         if (array_key_exists('disable_egg_switching', $data)) {

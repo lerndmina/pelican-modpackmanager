@@ -2,6 +2,9 @@
 
 namespace Cosmii02\ModpackManager\Services;
 
+use Cosmii02\ModpackManager\Support\OutboundGuard;
+use Cosmii02\ModpackManager\Support\Providers;
+
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -27,7 +30,8 @@ class ModrinthService
             $headers['Authorization'] = $token;
         }
 
-        $this->client = Http::withHeaders($headers)->baseUrl(self::BASE_URL)->timeout(30);
+        Providers::assertEnabled('modrinth');
+        $this->client = OutboundGuard::api('modrinth')->withHeaders($headers)->baseUrl(self::BASE_URL)->timeout(30);
     }
 
     /**
