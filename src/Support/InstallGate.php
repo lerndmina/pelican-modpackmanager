@@ -54,7 +54,7 @@ final class InstallGate
     }
 
     /** A user-facing reason the server may not start an install now, or null when it may. */
-    public static function refusal(Server $server): ?string
+    public static function refusal(Server $server, ?int $ignoreAttemptId = null): ?string
     {
         if (self::activeInstall($server)) {
             return 'Another modpack install is already running on this server. Wait for it to finish, or cancel it, before starting a new one.';
@@ -65,7 +65,9 @@ final class InstallGate
 
         $cooldown = self::cooldownMinutes();
         if ($cooldown > 0) {
-            $last = DB::table(self::TABLE)->where('server_id', $server->id)->max('created_at');
+            $last = DB::table(self::TABLE)->where('server_id', $server->id)
+                ->when($ignoreAttemptId !== null, fn ($q) => $q->where('id', '!=', $ignoreAttemptId))
+                ->max('created_at');
             if ($last !== null) {
                 $allowedAt = CarbonImmutable::parse($last)->addMinutes($cooldown);
                 if ($allowedAt->greaterThan($now)) {
@@ -79,6 +81,7 @@ final class InstallGate
             $window = DB::table(self::TABLE)
                 ->where('server_id', $server->id)
                 ->where('created_at', '>', $now->subDay())
+                ->when($ignoreAttemptId !== null, fn ($q) => $q->where('id', '!=', $ignoreAttemptId))
                 ->orderByDesc('created_at')
                 ->limit($limit)
                 ->pluck('created_at');
@@ -128,9 +131,11 @@ final class InstallGate
     }
 
     /**
-     * Run $create only if the server may install now. The check and the attempt
-     * record happen in one transaction holding a lock on the server row, so two
-     * clicks at once cannot both get through.
+     * Run $create only if the server may install now. The attempt is recorded
+     * first and checked afterwards, in one transaction: on SQLite (which has no
+     * row locks) that first write takes the database write lock, and on
+     * MySQL/MariaDB/PostgreSQL the server row is locked as well, so two clicks at
+     * once cannot both get through. A refusal rolls the attempt back.
      *
      * @template T
      *
@@ -139,20 +144,25 @@ final class InstallGate
      */
     public static function attempt(Server $server, ?int $userId, Closure $create): array
     {
-        return DB::transaction(function () use ($server, $userId, $create) {
-            Server::query()->whereKey($server->id)->lockForUpdate()->first();
+        try {
+            return DB::transaction(function () use ($server, $userId, $create) {
+                // Write before reading: see the note above.
+                $attemptId = DB::table(self::TABLE)->insertGetId([
+                    'server_id'  => $server->id,
+                    'user_id'    => $userId,
+                    'created_at' => now(),
+                ]);
 
-            if ($reason = self::refusal($server)) {
-                return [null, $reason];
-            }
+                Server::query()->whereKey($server->id)->lockForUpdate()->first();
 
-            DB::table(self::TABLE)->insert([
-                'server_id'  => $server->id,
-                'user_id'    => $userId,
-                'created_at' => now(),
-            ]);
+                if ($reason = self::refusal($server, $attemptId)) {
+                    throw new InstallRefusedException($reason);
+                }
 
-            return [$create(), null];
-        });
+                return [$create(), null];
+            });
+        } catch (InstallRefusedException $e) {
+            return [null, $e->getMessage()];
+        }
     }
 }
